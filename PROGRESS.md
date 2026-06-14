@@ -119,7 +119,7 @@ Endpoints:
 | Companies House (bulk, 5M companies) | ❌ Pending | Friend downloading `BasicCompanyData-*.zip` |
 | Postcodes.io (LSOA lookup) | ⚠️ Cached | `data/cache/postcodes.json` |
 | Grant programs | ❌ Hardcoded | `engines/rules_grants.py` (10 programs) |
-| LLM (email drafting) | ❌ Needs Ollama | Set `OLLAMA_HOST=http://<dgx-ip>:11434` |
+| Drafting (emails/grants) | ✅ Template-based | `agent/drafts.py` — no LLM |
 
 ---
 
@@ -127,13 +127,10 @@ Endpoints:
 
 ```bash
 # Development (laptop)
-PORT=5001 COMPANIES_HOUSE_KEY=cbbf4e3f-b2c0-447f-b45f-fc50e4b65dd5 python3 server/app.py
+PORT=5001 COMPANIES_HOUSE_KEY=<your-companies-house-key> python3 server/app.py
 
 # After CH bulk download
 python3 data/ingest_companies_local.py BasicCompanyData-*.zip
-
-# Full local (DGX Spark, no internet)
-PORT=5001 OLLAMA_HOST=http://localhost:11434 python3 server/app.py
 
 # Tests
 python3 -m pytest tests/ -v

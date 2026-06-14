@@ -1,7 +1,7 @@
 # STELLA — Unclaimed Business Money Engine
 
-> On-device AI agent that finds and claims unclaimed government money for London SMBs.
-> Built on NVIDIA DGX. Every £ figure traces to a statutory source. Zero internet required.
+> Finds and claims unclaimed government money for London SMBs.
+> Every £ figure traces to a statutory source. Fully deterministic — no LLM, no external API calls, no per-use cost.
 
 ---
 
@@ -32,19 +32,19 @@ Enter a business name and postcode. STELLA:
 3. Computes SBRR eligibility and annual saving
 4. Generates an 8-card eligibility tracker (SBRR status, total money on table, backdating urgency, RV cliff warning, location bonuses, sector peer comparison, postcode peers, London-wide context)
 5. Matches grants from 12 programmes based on actual SIC codes, borough, company age, and RV
-6. Streams a ready-to-send claim letter via local Nemotron LLM
+6. Generates a ready-to-send claim letter from a deterministic template
 
 ### Priority Scanner
 Select a London borough. STELLA scans all eligible properties in that borough, cross-matches the Companies House database to identify the actual business at each address, and ranks the top 50 by unclaimed annual value — enabling targeted SMB outreach at scale.
 
-### AI Grant Applications
-For every matched grant, STELLA streams a complete application package:
+### Grant Applications
+For every matched grant, STELLA generates a complete application package:
 - Section 1: Why this specific business qualifies (using actual SIC codes, RV, borough, age)
-- Section 2: Professional application email, under 120 words, ready to send
+- Section 2: Professional application email, ready to send
 - Section 3: Documents checklist with 5 specific items to gather
 - Section 4: Step-by-step how to apply with URLs and deadlines
 
-All streamed word-by-word via Nemotron on DGX. No data leaves the local network.
+Built from deterministic templates filled with the business's actual data, streamed word-by-word over SSE. No LLM, no data leaves your server.
 
 ---
 
@@ -90,18 +90,18 @@ Tower Hamlets (10,636) · Westminster (9,216) · City of London (7,581) · Camde
                         └──┬──────┬────────┬────────────┘
                            │      │        │
              ┌─────────────▼──┐ ┌─▼──────┐ ┌▼─────────────────────┐
-             │  Data Layer    │ │ Engine │ │   LLM Layer           │
+             │  Data Layer    │ │ Engine │ │   Draft Layer         │
              │                │ │ Layer  │ │                       │
-             │ VOA CSV 311k   │ │        │ │  agent/llm.py         │
+             │ VOA CSV 311k   │ │        │ │  agent/drafts.py      │
              │ CH SQLite 5.6M │ │ rules_ │ │                       │
-             │ Borough        │ │ relief │ │  Primary:             │
-             │ Contacts 33    │ │        │ │  DGX Spark            │
-             │ borough_       │ │ rules_ │ │  10.18.216.24:30000   │
-             │ contacts.py    │ │ grants │ │  Nemotron (reasoning) │
-             └────────────────┘ └────────┘ │                       │
-                                           │  Fallback:            │
-                                           │  Ollama localhost     │
-                                           │  llama3.2             │
+             │ Borough        │ │ relief │ │  Deterministic        │
+             │ Contacts 33    │ │        │ │  templates:           │
+             │ borough_       │ │ rules_ │ │  • relief email       │
+             │ contacts.py    │ │ grants │ │  • grant email/steps  │
+             └────────────────┘ └────────┘ │  • full application   │
+                                           │                       │
+                                           │  No LLM · no network  │
+                                           │  no per-use cost      │
                                            └───────────────────────┘
 ```
 
@@ -109,14 +109,13 @@ Tower Hamlets (10,636) · Westminster (9,216) · City of London (7,581) · Camde
 
 | Layer | Technology |
 |---|---|
-| Web server | Python 3.10 + Flask 3.1 |
+| Web server | Python 3.9+ + Flask 3.1 |
 | UI | Vanilla JS, single HTML file, dark theme |
-| LLM | Nemotron on NVIDIA DGX Spark (OpenAI-compatible API) |
-| LLM fallback | Ollama / llama3.2 (local laptop) |
+| Drafting | Deterministic Python templates (`agent/drafts.py`) — no LLM |
 | Company data | SQLite 3 with FTS5 full-text search |
 | Property data | CSV scan (311k rows, ~40ms per postcode lookup) |
 | Streaming | Server-Sent Events (SSE) via Flask stream_with_context |
-| Deployment | Local network only — no cloud, no external API calls |
+| Deployment | Runs anywhere — local, container, or serverless (Vercel). No external API calls |
 
 ---
 
@@ -154,7 +153,7 @@ Tower Hamlets (10,636) · Westminster (9,216) · City of London (7,581) · Camde
 
 ## Relief Engine (`engines/rules_relief.py`)
 
-Deterministic Python. The LLM never touches these calculations.
+Deterministic Python — the single source of truth for every £ figure.
 
 **2026/27 Multipliers:**
 
@@ -204,18 +203,15 @@ Every `match_reason` references actual company data — name, RV, borough, SIC c
 
 ---
 
-## LLM Layer (`agent/llm.py`)
+## Draft Layer (`agent/drafts.py`)
+
+All applicant-facing text — claim emails, grant enquiry emails, how-to-apply steps, and the full application package — is produced by deterministic Python templates filled with the business's already-computed data. No model, no network call, no per-token cost, and byte-identical output every time.
 
 ```
-Request → DGX Spark (Nemotron) → SSE stream → browser
-              │ if fails
-              └─→ Ollama (llama3.2) → SSE stream → browser
+Request → agent/drafts.py (template) → SSE stream (word-by-word) → browser
 ```
 
-**Why Nemotron requires `max_tokens: 4096`:**
-Nemotron is a reasoning model. It uses tokens for chain-of-thought before writing its answer. With fewer tokens it exhausts the budget during thinking and returns empty `content`. 4096 is the minimum for reliable outputs.
-
-**Streaming wire format:**
+**Streaming wire format** (unchanged — the server streams template text token-by-token so the UI keeps its live-typing feel):
 ```
 data: {"t": "Hello"}\n\n
 data: {"t": ", this"}\n\n
@@ -225,14 +221,15 @@ data: [DONE]\n\n
 
 Flask endpoint pattern:
 ```python
-def generate():
-    for chunk in stream_chat(prompt):
-        yield f"data: {json.dumps({'t': chunk})}\n\n"
-    yield "data: [DONE]\n\n"
-
-return Response(stream_with_context(generate()),
-    mimetype="text/event-stream",
-    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+def _stream_text(make_text):
+    def generate():
+        text = make_text()
+        for token in re.findall(r"\s+|\S+", text):
+            yield f"data: {json.dumps({'t': token})}\n\n"
+        yield "data: [DONE]\n\n"
+    return Response(stream_with_context(generate()),
+        mimetype="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 ```
 
 ---
@@ -318,7 +315,14 @@ Full 4-section application package, streamed.
 ```
 
 ### `POST /api/draft-email` — SSE
-Quick claim email or action steps.
+Council rates-relief claim email for one property.
+
+```json
+{ "business": { "...": "biz object incl. findings" } }
+```
+
+### `POST /api/draft-grant` — SSE
+Per-grant enquiry email (`mode: "email"`) or how-to-apply steps (`mode: "steps"`).
 
 ```json
 { "grant": {...}, "business": {...}, "mode": "email" }
@@ -329,27 +333,27 @@ Quick claim email or action steps.
 ## Setup
 
 ### Requirements
-- Python 3.10+
-- Flask (`pip install flask`)
-- DGX Spark at `http://10.18.216.24:30000` (or Ollama locally as fallback)
-- `data/ch_index.db` — see build instructions below
+- Python 3.9+
+- Flask (`pip install -r requirements.txt`)
 - `data/voa_london_index.csv` — included in this repo
+- (Optional) `COMPANIES_HOUSE_KEY` — only needed for business-name search
+- (Optional) `data/ch_index.db` — see build instructions below; the live CH API is the fallback
 
 ### Run
 
 ```bash
-git clone https://github.com/shahaman098/Stella
+git clone https://github.com/chriselliott82/Stella
 cd Stella
-pip install flask
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
-# Optional: set CH API key for higher-confidence company verification
+# Optional: business-name search needs a (free) Companies House key
 export COMPANIES_HOUSE_KEY=your_key_here
 
-# Start (default port 5001)
-python3 server/app.py
+# Start on port 5001
+PORT=5001 .venv/bin/python server/app.py
 
-# Custom port, exposed on network
-PORT=5000 python3 server/app.py
+# ...or use the helper, which loads .env automatically:
+./start.sh
 ```
 
 Open `http://localhost:5001`
@@ -376,31 +380,30 @@ print(c.fetchone()[0], 'companies indexed')
 # 5607936 companies indexed
 ```
 
-### Deploy to DGX (full offline)
+### Deploy to Vercel
+
+The app is serverless-ready (`api/index.py`, `vercel.json`, `requirements.txt`). Because drafting is template-based, no LLM or GPU is needed.
 
 ```bash
-# On DGX — clone and build
-git clone https://github.com/shahaman098/Stella && cd Stella
-pip install flask
-
-# Copy CH index from your machine (or rebuild above)
-scp your-machine:~/NVIDIAHack/Stella/data/ch_index.db data/
-
-# No internet needed after this point
-# DGX_URL defaults to http://10.18.216.24:30000
-python3 server/app.py
+npm i -g vercel
+vercel          # preview deploy (links/creates the project)
+vercel --prod   # production
 ```
+
+Set two environment variables in the Vercel dashboard:
+
+| Variable | Value |
+|---|---|
+| `COMPANIES_HOUSE_KEY` | your key (enables business-name search) |
+| `STELLA_CACHE_DIR` | `/tmp` (writable cache dir on read-only hosts) |
 
 ### Environment Variables
 
 | Variable | Default | Description |
 |---|---|---|
-| `PORT` | `5001` | Flask server port |
-| `COMPANIES_HOUSE_KEY` | _(empty)_ | CH live API key. Offline mode if unset. |
-| `DGX_URL` | `http://10.18.216.24:30000` | LLM endpoint (OpenAI-compatible) |
-| `DGX_MODEL` | `nemotron` | Model name on DGX |
-| `OLLAMA_URL` | `http://localhost:11434` | Ollama fallback URL |
-| `OLLAMA_MODEL` | `llama3.2` | Ollama fallback model |
+| `PORT` | `5000` | Flask server port |
+| `COMPANIES_HOUSE_KEY` | _(empty)_ | CH live API key for business-name search. Postcode lookup works without it. |
+| `STELLA_CACHE_DIR` | `data/cache` | Where CH/postcode caches are written. Set to `/tmp` on read-only hosts (e.g. Vercel). |
 
 ---
 
@@ -418,7 +421,7 @@ Stella/
 │   └── rules_grants.py            # Grant eligibility matching (SIC-gated)
 │
 ├── agent/
-│   ├── llm.py                     # DGX/Ollama streaming client
+│   ├── drafts.py                  # Deterministic draft templates (emails, grant packages)
 │   └── pipeline.py                # Postcode-to-findings pipeline + JSON contract
 │
 ├── data/
@@ -430,8 +433,13 @@ Stella/
 │   └── ingest_voa.py              # VOA raw data → indexed CSV
 │
 ├── tests/
-│   └── test_rules_relief.py       # Deterministic rule regression tests
+│   ├── test_rules_relief.py       # Deterministic rule regression tests
+│   └── test_drafts.py             # Draft template tests
 │
+├── api/index.py                   # Vercel entrypoint (re-exports the Flask app)
+├── vercel.json                    # Vercel function config (bundles data/, maxDuration)
+├── requirements.txt               # Python dependencies (Flask)
+├── start.sh                       # Local launcher (loads .env, runs via venv)
 ├── run.py                         # CLI interface
 ├── DATASETS.md                    # Full data provenance and rebuild instructions
 └── README.md
@@ -441,24 +449,24 @@ Stella/
 
 ## Design Principles
 
-**LLM never touches the numbers.**
-All £ figures come from the deterministic relief engine. The LLM only writes prose — emails, narratives, application text. Every saving, backdated amount, and eligibility verdict is traceable to a published statutory source without any AI involvement.
+**No LLM — fully deterministic.**
+Every £ figure and every line of applicant-facing text comes from deterministic code: the relief/grants engines compute the numbers, and `agent/drafts.py` writes the prose from templates. Same input, same output, every time — and traceable to a published statutory source without any AI involvement.
 
 **Offline first.**
-Core functionality works with zero internet. VOA data is in the repo. CH data is local SQLite. The LLM runs on DGX over the local network. The CH live API is an optional enhancement for company verification confidence — not a dependency.
+Core functionality works with zero internet. VOA data is in the repo; CH data is local SQLite. The CH live API is an optional enhancement for business-name search — not a dependency.
 
 **Tailored, not generic.**
 Grants are only shown when there is a specific reason for that business. R&D Tax Credits never appear for a café. ELBP never appears for a Westminster office. Match reasons always reference the actual company's SIC codes, borough, RV, and age — never generic filler.
 
 **Streaming for perceived speed.**
-All LLM responses stream via SSE. First words appear in under 2 seconds. Flask `stream_with_context` prevents proxy buffering. `X-Accel-Buffering: no` header disables nginx buffering on the DGX.
+Drafts stream via SSE word-by-word. Flask `stream_with_context` prevents proxy buffering; the `X-Accel-Buffering: no` header disables nginx/proxy buffering.
 
 ---
 
 ## Built at NVIDIA Hackathon
 
-STELLA demonstrates what on-device AI unlocks for economic access. The DGX is not just compute — it is a privacy guarantee. No business data leaves the local network. The LLM, the data, and every calculation run on-premise.
+STELLA began at the NVIDIA Hackathon as an on-device agent. It has since shed its LLM dependency entirely — the data, every calculation, and now every draft run locally with no model and no external calls. Privacy by construction: no business data leaves your server.
 
 The goal: prove that £950 million in backdated government money is findable and claimable today, by any London small business owner, with a tool that costs nothing to run.
 
-**Live at:** `http://100.82.65.29:5001` (Tailscale) · `http://localhost:5001` (local)
+**Run locally:** `http://localhost:5001`

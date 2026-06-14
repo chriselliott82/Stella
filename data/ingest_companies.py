@@ -20,7 +20,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-CACHE_PATH = Path(__file__).parent / "cache" / "companies_house.json"
+# On read-only hosts (e.g. Vercel) set STELLA_CACHE_DIR to a writable dir like /tmp.
+CACHE_DIR  = Path(os.environ.get("STELLA_CACHE_DIR") or (Path(__file__).parent / "cache"))
+CACHE_PATH = CACHE_DIR / "companies_house.json"
 BASE_URL = "https://api.company-information.service.gov.uk"
 
 
@@ -37,9 +39,13 @@ def _load_cache() -> dict:
 
 
 def _save_cache(cache: dict) -> None:
-    CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(CACHE_PATH, "w", encoding="utf-8") as f:
-        json.dump(cache, f, indent=2)
+    # Best-effort: skip silently if the filesystem is read-only (degrade, don't crash).
+    try:
+        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(CACHE_PATH, "w", encoding="utf-8") as f:
+            json.dump(cache, f, indent=2)
+    except OSError:
+        pass
 
 
 def _get(path: str, api_key: str, timeout: int = 15) -> dict:

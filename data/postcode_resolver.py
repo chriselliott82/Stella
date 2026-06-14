@@ -5,13 +5,15 @@ Cache: data/cache/postcodes.json — populate before unplugging the cable.
 from __future__ import annotations
 
 import json
+import os
 import re
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
-CACHE_PATH = Path(__file__).parent / "cache" / "postcodes.json"
+# On read-only hosts (e.g. Vercel) set STELLA_CACHE_DIR to a writable dir like /tmp.
+CACHE_PATH = Path(os.environ.get("STELLA_CACHE_DIR") or (Path(__file__).parent / "cache")) / "postcodes.json"
 BULK_URL = "https://api.postcodes.io/postcodes"
 SINGLE_URL = "https://api.postcodes.io/postcodes/{}"
 _POSTCODE_RE = re.compile(r"^[A-Z]{1,2}\d{1,2}[A-Z]?\s*\d[A-Z]{2}$", re.IGNORECASE)
@@ -29,9 +31,13 @@ def _load_cache() -> dict:
 
 
 def _save_cache(cache: dict) -> None:
-    CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(CACHE_PATH, "w", encoding="utf-8") as f:
-        json.dump(cache, f, indent=2)
+    # Best-effort: skip silently if the filesystem is read-only (degrade, don't crash).
+    try:
+        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(CACHE_PATH, "w", encoding="utf-8") as f:
+            json.dump(cache, f, indent=2)
+    except OSError:
+        pass
 
 
 def _parse_result(result: dict | None) -> dict | None:

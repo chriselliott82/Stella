@@ -1,0 +1,13 @@
+# Keep the deploy bundle lean (data/voa_london_index.csv is REQUIRED — not listed here)
+.venv/
+venv/
+__pycache__/
+*.pyc
+.git/
+docs/
+tests/
+scripts/
+*.md
+data/ch_index.db
+data/cache/
+*.zip

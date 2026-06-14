@@ -11,13 +11,13 @@ def _find(findings, keyword):
 
 
 def test_hackney_cafe_full_sbrr():
-    """RV £11,500 café → 100% SBRR → £4,393/yr, ~£26k backdated."""
+    """RV £11,500 café → 100% SBRR → £4,393/yr, ~£13k backdated (3yr conservative)."""
     biz = Business("Test Café", rateable_value=11_500, borough="Hackney", sector="cafe")
     findings = assess(biz)
     sbrr = _find(findings, "small business rate relief")
     assert sbrr is not None, "SBRR finding missing"
     assert abs(sbrr.annual_value - 4393.0) < 1.0, f"Expected ~£4393, got £{sbrr.annual_value}"
-    assert sbrr.backdated_value > 26_000, "Backdated should be ~£26k+"
+    assert abs(sbrr.backdated_value - sbrr.annual_value * 3) < 1.0, "Backdated should be 3yr conservative (~£13k)"
     assert sbrr.confidence == "high"
 
 

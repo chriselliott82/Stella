@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -10,11 +11,29 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from flask import Flask, Response, jsonify, render_template, request, stream_with_context
 
+from agent import drafts
 from agent.pipeline import run, run_by_name
 
 app = Flask(__name__)
 
 CH_KEY = os.environ.get("COMPANIES_HOUSE_KEY", "")
+
+
+def _stream_text(make_text):
+    """Stream deterministic template text over the frontend's SSE contract
+    (`data: {"t": chunk}` ... `data: [DONE]`). Builds the text lazily so any
+    failure surfaces as an SSE error frame rather than a 500."""
+    def generate():
+        try:
+            text = make_text()
+            for token in re.findall(r"\s+|\S+", text):
+                yield f"data: {json.dumps({'t': token})}\n\n"
+        except Exception as e:  # noqa: BLE001 — surface to the client, never crash the stream
+            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return Response(stream_with_context(generate()), mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.route("/")
@@ -317,27 +336,7 @@ def biz_profile():
 def draft_email():
     data = request.json or {}
     business = data.get("business", {})
-    finding_lines = "\n".join(
-        f"- {f['headline']}: £{f['annual_value']:,.0f}/yr"
-        for f in business.get("findings", []) if f.get("annual_value")
-    )
-    prompt = (
-        f"Write a professional email under 120 words from the owner of a small business "
-        f"to their council claiming business rates relief. "
-        f"Address: {business.get('address')}. UARN: {business.get('uarn')}. "
-        f"Borough: {business.get('borough')}. RV: £{business.get('rateable_value',0):,.0f}. "
-        f"Relief: {finding_lines}. Include UARN. End with [Your name]."
-    )
-    def generate():
-        try:
-            from agent.llm import stream_chat
-            for chunk in stream_chat(prompt):
-                yield f"data: {json.dumps({'t': chunk})}\n\n"
-        except Exception as e:
-            yield f"data: {json.dumps({'error': str(e)})}\n\n"
-        yield "data: [DONE]\n\n"
-    return Response(stream_with_context(generate()), mimetype="text/event-stream",
-                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return _stream_text(lambda: drafts.relief_email(business))
 
 
 @app.route("/api/grant-application", methods=["POST"])
@@ -346,85 +345,18 @@ def grant_application():
     data  = request.json or {}
     grant = data.get("grant", {})
     biz   = data.get("business", {})
-
-    # Build a rich eligibility narrative from actual company data
-    reasons = grant.get("match_reasons", [])
-    sic_str = ", ".join(biz.get("sic_codes", [])[:2]) or "not specified"
-    age     = biz.get("company_age_years")
-    age_str = f"{age:.0f} years old" if age else "age unknown"
-    rv      = biz.get("rateable_value", 0)
-
-    prompt = f"""You are helping {biz.get('name','this business')} apply for {grant.get('name')}.
-
-BUSINESS PROFILE:
-- Name: {biz.get('name','Unknown')}
-- Sector: {biz.get('sector','')} | Borough: {biz.get('borough','')}
-- Company age: {age_str} | Rateable value: £{rv:,.0f}
-- SIC codes: {sic_str}
-
-GRANT:
-- Name: {grant.get('name')}
-- Funder: {grant.get('funder')}
-- Value: {grant.get('value')}
-- Apply at: {grant.get('url')}
-- Deadline: {grant.get('deadline')}
-
-WHY THIS BUSINESS IS ELIGIBLE:
-{chr(10).join(f'- {r}' for r in reasons)}
-{chr(10).join(f'- BLOCKER: {b}' for b in grant.get('blockers',[]))}
-
-Write a complete grant application package with these 4 sections, each clearly labelled:
-
-**SECTION 1 — WHY YOU QUALIFY (3 bullet points, specific to this business)**
-**SECTION 2 — APPLICATION EMAIL (under 120 words, professional, ready to send)**
-**SECTION 3 — DOCUMENTS CHECKLIST (5 items you need to gather)**
-**SECTION 4 — STEP-BY-STEP HOW TO APPLY (5 numbered steps with URLs)**
-
-Be specific. Use the actual business name and figures. No generic filler."""
-
-    def generate():
-        try:
-            from agent.llm import stream_chat
-            for chunk in stream_chat(prompt):
-                yield f"data: {json.dumps({'t': chunk})}\n\n"
-        except Exception as e:
-            yield f"data: {json.dumps({'error': str(e)})}\n\n"
-        yield "data: [DONE]\n\n"
-
-    return Response(stream_with_context(generate()), mimetype="text/event-stream",
-                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return _stream_text(lambda: drafts.grant_application_package(grant, biz))
 
 
 @app.route("/api/draft-grant", methods=["POST"])
 def draft_grant():
-    data    = request.json or {}
-    grant   = data.get("grant", {})
-    biz     = data.get("business", {})
-    mode    = data.get("mode", "email")  # "email" or "steps"
-    if mode == "email":
-        prompt = (
-            f"Write a professional email under 100 words from the owner of "
-            f"{biz.get('name','our business')}, a {biz.get('sector','')} in {biz.get('borough','London')}, "
-            f"to {grant.get('funder')} applying for {grant.get('name')} ({grant.get('value')}). "
-            f"Eligible because: {', '.join(grant.get('match_reasons',[]))}. "
-            f"Company age {biz.get('company_age_years','')} years. End with [Your name]."
-        )
-    else:
-        prompt = (
-            f"Give 5 numbered action steps to apply for {grant.get('name')} from {grant.get('funder')}. "
-            f"Include documents needed, URL ({grant.get('url')}), deadline ({grant.get('deadline')}). "
-            f"Be specific and brief."
-        )
-    def generate():
-        try:
-            from agent.llm import stream_chat
-            for chunk in stream_chat(prompt):
-                yield f"data: {json.dumps({'t': chunk})}\n\n"
-        except Exception as e:
-            yield f"data: {json.dumps({'error': str(e)})}\n\n"
-        yield "data: [DONE]\n\n"
-    return Response(stream_with_context(generate()), mimetype="text/event-stream",
-                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    data  = request.json or {}
+    grant = data.get("grant", {})
+    biz   = data.get("business", {})
+    mode  = data.get("mode", "email")  # "email" or "steps"
+    make  = (lambda: drafts.grant_email(grant, biz)) if mode == "email" \
+        else (lambda: drafts.grant_steps(grant, biz))
+    return _stream_text(make)
 
 
 @app.route("/api/insights", methods=["POST"])
